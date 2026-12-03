@@ -1,0 +1,107 @@
+"""
+tests/test_pipeline.py
+Tests unitaires pour le pipeline ML de prédiction du churn.
+"""
+
+import os
+import pandas as pd
+import pytest
+
+from main import DEFAULT_CLIENT
+from model_pipeline import (
+    NUM_COLS,
+    evaluate_model,
+    load_model,
+    predict_churn,
+    prepare_data,
+    save_model,
+)
+from sklearn.linear_model import LogisticRegression
+
+
+@pytest.fixture
+def sample_csv(tmp_path):
+    """Crée un petit jeu de données synthétique au format Churn_Modelling.csv."""
+    rows = []
+    geographies = ["France", "Germany", "Spain"]
+    genders = ["Male", "Female"]
+    for i in range(40):
+        rows.append(
+            {
+                "RowNumber": i + 1,
+                "CustomerId": 15600000 + i,
+                "Surname": f"User{i}",
+                "CreditScore": 600 + (i % 10) * 20,
+                "Geography": geographies[i % 3],
+                "Gender": genders[i % 2],
+                "Age": 25 + (i % 30),
+                "Tenure": i % 10,
+                "Balance": 50000.0 + i * 1000.0,
+                "NumOfProducts": 1 + (i % 3),
+                "HasCrCard": i % 2,
+                "IsActiveMember": (i + 1) % 2,
+                "EstimatedSalary": 40000.0 + i * 500.0,
+                "Exited": 1 if i % 4 == 0 else 0,
+            }
+        )
+    csv_path = tmp_path / "sample_churn.csv"
+    pd.DataFrame(rows).to_csv(csv_path, index=False)
+    return str(csv_path)
+
+
+def test_prepare_data_shapes_and_columns(sample_csv):
+    X_train, X_test, y_train, y_test, scaler, columns = prepare_data(
+        sample_csv, test_size=0.25, random_state=42
+    )
+    assert len(X_train) == 30
+    assert len(X_test) == 10
+    assert len(y_train) == 30
+    assert len(y_test) == 10
+    assert "RowNumber" not in columns
+    assert "CustomerId" not in columns
+    assert "Surname" not in columns
+    assert set(NUM_COLS).issubset(set(columns))
+    assert scaler is not None
+
+
+def test_save_load_evaluate_and_predict(sample_csv, tmp_path):
+    X_train, X_test, y_train, y_test, scaler, columns = prepare_data(
+        sample_csv, test_size=0.25, random_state=42
+    )
+    model = LogisticRegression(max_iter=500, random_state=42)
+    model.fit(X_train, y_train)
+
+    model_path = str(tmp_path / "model.joblib")
+    scaler_path = str(tmp_path / "scaler.joblib")
+    meta_path = str(tmp_path / "meta.joblib")
+
+    save_model(
+        model,
+        scaler,
+        columns,
+        model_path=model_path,
+        scaler_path=scaler_path,
+        metadata_path=meta_path,
+    )
+    assert os.path.exists(model_path)
+    assert os.path.exists(scaler_path)
+    assert os.path.exists(meta_path)
+
+    loaded_model, loaded_scaler, metadata = load_model(
+        model_path=model_path,
+        scaler_path=scaler_path,
+        metadata_path=meta_path,
+    )
+    metrics = evaluate_model(loaded_model, X_test, y_test)
+    assert "roc_auc" in metrics
+    assert 0.0 <= metrics["accuracy"] <= 1.0
+
+    pred, proba = predict_churn(
+        DEFAULT_CLIENT,
+        loaded_model,
+        loaded_scaler,
+        metadata["columns"],
+        metadata["num_cols"],
+    )
+    assert pred in (0, 1)
+    assert 0.0 <= proba <= 1.0
