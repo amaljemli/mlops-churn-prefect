@@ -1,6 +1,6 @@
 """
 deploiement_prefect.py
-Déploiement et planification quotidienne des flows Prefect (Étape 05).
+Déploiement et planification quotidienne des flows Prefect (Étapes 05 & Atelier 4).
 
 Utilisation (3 terminaux) :
     Terminal 1 : prefect server start --host 0.0.0.0
@@ -9,11 +9,21 @@ Utilisation (3 terminaux) :
     Terminal 3 : prefect deployment ls
                  prefect deployment run 'all/ml-pipeline-all'
                  prefect deployment run 'train/ml-pipeline-train'
+                 prefect deployment run 'api/ml-pipeline-api'
 """
 
 from prefect import serve
 
-from pipeline_prefect import all_flow, clean, code, evaluate, install, predict, train
+from pipeline_prefect import (
+    all_flow,
+    api,
+    clean,
+    code,
+    evaluate,
+    install,
+    predict,
+    train,
+)
 
 if __name__ == "__main__":
     all_deployment = all_flow.to_deployment(
@@ -53,6 +63,11 @@ if __name__ == "__main__":
         tags=["maintenance", "mlops"],
         description="Nettoyage des fichiers temporaires et caches",
     )
+    api_deployment = api.to_deployment(
+        name="ml-pipeline-api",
+        tags=["api", "fastapi", "mlops"],
+        description="Démarrage du service REST FastAPI sur le port 8000",
+    )
 
     serve(
         all_deployment,
@@ -62,4 +77,5 @@ if __name__ == "__main__":
         code_deployment,
         install_deployment,
         clean_deployment,
+        api_deployment,
     )

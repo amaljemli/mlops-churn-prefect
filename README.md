@@ -11,10 +11,11 @@ ml_project/
 ├── Churn_Modelling.csv       # Jeu de données Churn Modeling
 ├── model_pipeline.py         # Fonctions ML (préparation, entraînement, évaluation, sauvegarde, prédiction)
 ├── main.py                   # Point d'entrée CLI et fonctions appelées par les tasks Prefect
-├── pipeline_prefect.py       # Tâches (@task) et flows (@flow) Prefect
+├── app.py                    # API REST FastAPI (/predict, /retrain, /docs) - Atelier 4
+├── pipeline_prefect.py       # Tâches (@task) et flows (@flow) Prefect (incluant --flow api)
 ├── deploiement_prefect.py    # Déploiement et planification quotidienne (cron)
 ├── tests/
-│   └── test_pipeline.py      # Tests unitaires (pytest)
+│   └── test_pipeline.py      # Tests unitaires ML + FastAPI (pytest)
 ├── test_environment.py       # Script de vérification d'environnement (Atelier 1)
 ├── requirements.txt          # Dépendances Python
 ├── pytest.ini                # Configuration pytest
@@ -83,8 +84,48 @@ prefect deployment run 'train/ml-pipeline-train'
 ## 4. Tests unitaires & Qualité du code
 
 ```bash
-black model_pipeline.py main.py pipeline_prefect.py
-flake8 --max-line-length=100 model_pipeline.py main.py pipeline_prefect.py
-bandit -ll model_pipeline.py main.py pipeline_prefect.py
+black model_pipeline.py main.py pipeline_prefect.py app.py
+flake8 --max-line-length=100 model_pipeline.py main.py pipeline_prefect.py app.py
+bandit -ll model_pipeline.py main.py pipeline_prefect.py app.py
 pytest -v
 ```
+
+---
+
+## 5. Exposition de l'API REST avec FastAPI (Atelier 4)
+
+### Démarrage direct via Uvicorn
+```bash
+source venv/bin/activate
+uvicorn app:app --reload --host 0.0.0.0 --port 8000
+```
+Ou en arrière-plan :
+```bash
+nohup uvicorn app:app --reload --host 0.0.0.0 --port 8000 > uvicorn.log 2>&1 &
+```
+
+### Démarrage via Prefect
+```bash
+python pipeline_prefect.py --flow api
+```
+
+### Documentation interactive Swagger & test `POST /predict`
+- Swagger UI : `http://127.0.0.1:8000/docs` (ou `http://<IP_VM>:8000/docs`)
+- Exemple de requête `curl` sur `POST /predict` :
+```bash
+curl -X POST http://127.0.0.1:8000/predict \
+  -H "Content-Type: application/json" \
+  -d '{
+    "CreditScore": 850,
+    "Gender": "Male",
+    "Age": 43,
+    "Tenure": 2,
+    "Balance": 125510.82,
+    "NumOfProducts": 1,
+    "HasCrCard": 1,
+    "IsActiveMember": 1,
+    "EstimatedSalary": 79084.10,
+    "Geography": "Spain"
+  }'
+```
+- Endpoint bonus `POST /retrain` également exposé pour réentraîner le modèle à la demande.

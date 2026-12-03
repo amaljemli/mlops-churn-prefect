@@ -12,17 +12,22 @@ import os
 import shutil
 import subprocess  # nosec B404
 import sys
+import time
+import urllib.error
+import urllib.request
 
 from prefect import flow, get_run_logger, task
 
 import main as ml_main
 
 # Fichiers ciblés uniquement pour les étapes de qualité et sécurité (RQ Atelier 3)
-TARGET_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
+TARGET_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
 DEFAULT_DATA_PATH = "Churn_Modelling.csv"
 DEFAULT_MODEL_PATH = "churn_model.joblib"
 DEFAULT_SCALER_PATH = "scaler.joblib"
 DEFAULT_METADATA_PATH = "model_metadata.joblib"
+DEFAULT_API_HOST = "0.0.0.0"  # nosec B104
+DEFAULT_API_PORT = 8000
 
 
 def _run_command(cmd):
@@ -264,6 +269,69 @@ def clean_artifacts_task():
     return removed
 
 
+@task(name="start-fastapi")
+def start_api_task(
+    host: str = DEFAULT_API_HOST,
+    port: int = DEFAULT_API_PORT,
+    background: bool = True,
+):
+    """Démarre l'API REST FastAPI (app:app) avec Uvicorn (Atelier 4)."""
+    logger = get_run_logger()
+    cmd = [
+        sys.executable,
+        "-m",
+        "uvicorn",
+        "app:app",
+        "--host",
+        host,
+        "--port",
+        str(port),
+    ]
+    if not background:
+        logger.info(
+            "Lancement de FastAPI au premier plan sur http://%s:%d ...", host, port
+        )
+        cmd.append("--reload")
+        res = subprocess.run(cmd, check=False)  # nosec B603
+        if res.returncode != 0:
+            raise RuntimeError(f"Uvicorn s'est arrêté avec le code {res.returncode}")
+        return f"http://{host}:{port}/docs"
+
+    # Arrête une éventuelle instance précédente sur le même port
+    subprocess.run(  # nosec B603 B607
+        ["pkill", "-f", f"uvicorn app:app.*--port {port}"],
+        check=False,
+        capture_output=True,
+    )
+    time.sleep(1)
+
+    logger.info(
+        "Lancement de FastAPI en arrière-plan sur http://%s:%d (log: uvicorn.log)...",
+        host,
+        port,
+    )
+    with open("uvicorn.log", "w", encoding="utf-8") as log_file:
+        subprocess.Popen(  # nosec B603
+            cmd,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    health_url = f"http://127.0.0.1:{port}/docs"
+    for _ in range(20):
+        try:
+            with urllib.request.urlopen(health_url, timeout=2) as resp:  # nosec B310
+                if resp.status == 200:
+                    logger.info("API FastAPI prête : %s", health_url)
+                    return health_url
+        except (urllib.error.URLError, OSError):
+            time.sleep(1)
+
+    raise RuntimeError(f"L'API FastAPI n'a pas répondu sur {health_url}")
+
+
 # ---------------------------------------------------------------------------
 # Définition des Flows Prefect (Étapes 02.2, 04, 05, 06)
 # ---------------------------------------------------------------------------
@@ -344,6 +412,16 @@ def clean():
     return clean_artifacts_task()
 
 
+@flow(name="api")
+def api(
+    host: str = DEFAULT_API_HOST,
+    port: int = DEFAULT_API_PORT,
+    background: bool = True,
+):
+    """Flow permettant le démarrage du service REST FastAPI (Atelier 4)."""
+    return start_api_task(host=host, port=port, background=background)
+
+
 @flow(name="all")
 def all_flow(
     data_path: str = DEFAULT_DATA_PATH,
@@ -391,6 +469,7 @@ def parse_args():
             "code",
             "install",
             "clean",
+            "api",
         ],
         help="Nom du flow Prefect à exécuter",
     )
@@ -404,6 +483,11 @@ def parse_args():
         "--tune",
         action="store_true",
         help="Active le tuning RandomizedSearchCV lors de l'entraînement",
+    )
+    parser.add_argument(
+        "--foreground",
+        action="store_true",
+        help="Exécute le serveur FastAPI au premier plan (pour --flow api)",
     )
     return parser.parse_args()
 
@@ -425,3 +509,5 @@ if __name__ == "__main__":
         install()
     elif cli_args.flow == "clean":
         clean()
+    elif cli_args.flow == "api":
+        api(background=not cli_args.foreground)

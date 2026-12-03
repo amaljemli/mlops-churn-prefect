@@ -105,3 +105,42 @@ def test_save_load_evaluate_and_predict(sample_csv, tmp_path):
     )
     assert pred in (0, 1)
     assert 0.0 <= proba <= 1.0
+
+
+def test_fastapi_predict_endpoint(sample_csv, tmp_path, monkeypatch):
+    """Vérifie le point de terminaison POST /predict et la gestion d'erreur."""
+    from fastapi.testclient import TestClient
+
+    import app as api_module
+
+    X_train, _, y_train, _, scaler, columns = prepare_data(
+        sample_csv, test_size=0.25, random_state=42
+    )
+    model = LogisticRegression(max_iter=500, random_state=42)
+    model.fit(X_train, y_train)
+
+    model_path = str(tmp_path / "model.joblib")
+    scaler_path = str(tmp_path / "scaler.joblib")
+    meta_path = str(tmp_path / "meta.joblib")
+    save_model(model, scaler, columns, model_path, scaler_path, meta_path)
+
+    monkeypatch.setattr(api_module, "MODEL_PATH", model_path)
+    monkeypatch.setattr(api_module, "SCALER_PATH", scaler_path)
+    monkeypatch.setattr(api_module, "METADATA_PATH", meta_path)
+    api_module._load_artifacts()
+
+    client = TestClient(api_module.app)
+
+    health_resp = client.get("/")
+    assert health_resp.status_code == 200
+    assert health_resp.json()["model_loaded"] is True
+
+    resp = client.post("/predict", json=DEFAULT_CLIENT)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["prediction"] in (0, 1)
+    assert body["label"] in ("Churn", "Reste")
+    assert 0.0 <= body["churn_probability"] <= 1.0
+
+    bad_resp = client.post("/predict", json={"CreditScore": 100})
+    assert bad_resp.status_code == 422
