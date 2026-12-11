@@ -132,6 +132,7 @@ def _log_training_to_mlflow(
         sk_model=best_model,
         name="model",
         input_example=input_example,
+        serialization_format=mlflow.sklearn.SERIALIZATION_FORMAT_CLOUDPICKLE,
     )
 
 
