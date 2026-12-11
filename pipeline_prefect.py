@@ -360,12 +360,17 @@ def start_mlflow_ui_task(
         "1",
         "--allowed-hosts",
         "*",
+        "--cors-allowed-origins",
+        "*",
     ]
+    mlflow_env = os.environ.copy()
+    mlflow_env["MLFLOW_SERVER_ENABLE_JOB_EXECUTION"] = "false"
+
     if not background:
         logger.info(
             "Lancement de MLflow UI au premier plan sur http://%s:%d ...", host, port
         )
-        res = subprocess.run(cmd, check=False)  # nosec B603
+        res = subprocess.run(cmd, check=False, env=mlflow_env)  # nosec B603
         if res.returncode != 0:
             raise RuntimeError(f"MLflow UI s'est arrêté avec le code {res.returncode}")
         return f"http://{host}:{port}"
@@ -387,6 +392,7 @@ def start_mlflow_ui_task(
             stdout=log_file,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
+            env=mlflow_env,
             start_new_session=True,
         )
 
