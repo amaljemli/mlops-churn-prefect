@@ -92,7 +92,7 @@ def test_save_load_evaluate_and_predict(sample_csv, tmp_path):
         scaler_path=scaler_path,
         metadata_path=meta_path,
     )
-    metrics = evaluate_model(loaded_model, X_test, y_test)
+    metrics = evaluate_model(loaded_model, X_test, y_test, log_mlflow=False)
     assert "roc_auc" in metrics
     assert 0.0 <= metrics["accuracy"] <= 1.0
 
@@ -144,3 +144,40 @@ def test_fastapi_predict_endpoint(sample_csv, tmp_path, monkeypatch):
 
     bad_resp = client.post("/predict", json={"CreditScore": 100})
     assert bad_resp.status_code == 422
+
+
+def test_mlflow_tracking_logging(sample_csv, tmp_path, monkeypatch):
+    """Vérifie le suivi MLflow (paramètres, métriques, modèle et artefacts)."""
+    import mlflow
+
+    import model_pipeline as mp
+
+    db_uri = f"sqlite:///{tmp_path / 'test_mlflow.db'}"
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", db_uri)
+    monkeypatch.setenv("MLFLOW_EXPERIMENT_NAME", "Test_Churn_Experiment")
+
+    X_train, X_test, y_train, y_test, _, _ = prepare_data(
+        sample_csv, test_size=0.25, random_state=42
+    )
+    model = LogisticRegression(max_iter=500, random_state=42)
+    model.fit(X_train, y_train)
+
+    mp.configure_mlflow(tracking_uri=db_uri, experiment_name="Test_Churn_Experiment")
+    with mlflow.start_run(run_name="unit_test_run") as active_run:
+        mlflow.log_param("model_type", "LogisticRegression")
+        mlflow.sklearn.log_model(sk_model=model, name="model")
+        metrics = evaluate_model(
+            model,
+            X_test,
+            y_test,
+            log_mlflow=True,
+            artifacts_dir=str(tmp_path / "artifacts"),
+        )
+        run_id = active_run.info.run_id
+
+    client = mlflow.tracking.MlflowClient(tracking_uri=db_uri)
+    run_data = client.get_run(run_id).data
+    assert run_data.params["model_type"] == "LogisticRegression"
+    assert "accuracy" in run_data.metrics
+    assert abs(run_data.metrics["accuracy"] - metrics["accuracy"]) < 1e-6
+    assert os.path.exists(tmp_path / "artifacts" / "confusion_matrix.png")

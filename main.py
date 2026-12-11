@@ -12,7 +12,10 @@ Exemples d'utilisation :
 
 import argparse
 
+import mlflow
+
 from model_pipeline import (
+    configure_mlflow,
     evaluate_model,
     load_model,
     predict_churn,
@@ -90,18 +93,20 @@ def run_predict_only(model, scaler, metadata, client_dict=None):
 
 
 def run_train(args):
+    configure_mlflow()
     X_train, X_test, y_train, y_test, scaler, columns = run_prepare(args.data)
-    model, best_model_name = run_train_only(X_train, y_train, tune=not args.no_tune)
-    print(f"Modèle sélectionné : {best_model_name}")
-    run_evaluate_only(model, X_test, y_test)
-    run_save(
-        model,
-        scaler,
-        columns,
-        model_path=args.model_path,
-        scaler_path=args.scaler_path,
-        metadata_path=args.metadata_path,
-    )
+    with mlflow.start_run(run_name="cli_train_pipeline"):
+        model, best_model_name = run_train_only(X_train, y_train, tune=not args.no_tune)
+        print(f"Modèle sélectionné : {best_model_name}")
+        run_evaluate_only(model, X_test, y_test)
+        run_save(
+            model,
+            scaler,
+            columns,
+            model_path=args.model_path,
+            scaler_path=args.scaler_path,
+            metadata_path=args.metadata_path,
+        )
 
 
 def run_evaluate(args):

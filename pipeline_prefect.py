@@ -16,9 +16,11 @@ import time
 import urllib.error
 import urllib.request
 
+import mlflow
 from prefect import flow, get_run_logger, task
 
 import main as ml_main
+from model_pipeline import configure_mlflow
 
 # Fichiers ciblés uniquement pour les étapes de qualité et sécurité (RQ Atelier 3)
 TARGET_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
@@ -28,6 +30,8 @@ DEFAULT_SCALER_PATH = "scaler.joblib"
 DEFAULT_METADATA_PATH = "model_metadata.joblib"
 DEFAULT_API_HOST = "0.0.0.0"  # nosec B104
 DEFAULT_API_PORT = 8000
+DEFAULT_MLFLOW_PORT = 5000
+DEFAULT_MLFLOW_BACKEND = "sqlite:///mlflow.db"
 
 
 def _run_command(cmd):
@@ -332,6 +336,71 @@ def start_api_task(
     raise RuntimeError(f"L'API FastAPI n'a pas répondu sur {health_url}")
 
 
+@task(name="start-mlflow-ui")
+def start_mlflow_ui_task(
+    host: str = DEFAULT_API_HOST,
+    port: int = DEFAULT_MLFLOW_PORT,
+    backend_store_uri: str = DEFAULT_MLFLOW_BACKEND,
+    background: bool = True,
+):
+    """Démarre l'interface web MLflow avec backend SQLite (Atelier 5)."""
+    logger = get_run_logger()
+    cmd = [
+        sys.executable,
+        "-m",
+        "mlflow",
+        "ui",
+        "--backend-store-uri",
+        backend_store_uri,
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--allowed-hosts",
+        "*",
+    ]
+    if not background:
+        logger.info(
+            "Lancement de MLflow UI au premier plan sur http://%s:%d ...", host, port
+        )
+        res = subprocess.run(cmd, check=False)  # nosec B603
+        if res.returncode != 0:
+            raise RuntimeError(f"MLflow UI s'est arrêté avec le code {res.returncode}")
+        return f"http://{host}:{port}"
+
+    subprocess.run(  # nosec B603 B607
+        ["pkill", "-f", f"mlflow.*--port {port}"],
+        check=False,
+        capture_output=True,
+    )
+    time.sleep(1)
+
+    logger.info(
+        "Lancement de MLflow UI en arrière-plan (backend=%s, log=mlflow_ui.log)...",
+        backend_store_uri,
+    )
+    with open("mlflow_ui.log", "w", encoding="utf-8") as log_file:
+        subprocess.Popen(  # nosec B603
+            cmd,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+    health_url = f"http://127.0.0.1:{port}"
+    for _ in range(30):
+        try:
+            with urllib.request.urlopen(health_url, timeout=2) as resp:  # nosec B310
+                if resp.status == 200:
+                    logger.info("Interface MLflow prête : %s", health_url)
+                    return health_url
+        except (urllib.error.URLError, OSError):
+            time.sleep(1)
+
+    raise RuntimeError(f"MLflow UI n'a pas répondu sur {health_url}")
+
+
 # ---------------------------------------------------------------------------
 # Définition des Flows Prefect (Étapes 02.2, 04, 05, 06)
 # ---------------------------------------------------------------------------
@@ -422,6 +491,22 @@ def api(
     return start_api_task(host=host, port=port, background=background)
 
 
+@flow(name="mlflow")
+def mlflow_ui(
+    host: str = DEFAULT_API_HOST,
+    port: int = DEFAULT_MLFLOW_PORT,
+    backend_store_uri: str = DEFAULT_MLFLOW_BACKEND,
+    background: bool = True,
+):
+    """Flow permettant le démarrage automatisé de l'interface MLflow (Atelier 5)."""
+    return start_mlflow_ui_task(
+        host=host,
+        port=port,
+        backend_store_uri=backend_store_uri,
+        background=background,
+    )
+
+
 @flow(name="all")
 def all_flow(
     data_path: str = DEFAULT_DATA_PATH,
@@ -432,18 +517,22 @@ def all_flow(
     Flow complet :
     Git sync -> Suivi du code (formatage, qualité, sécurité, tests)
     -> Préparation -> Entraînement -> Sauvegarde -> Chargement -> Évaluation -> Prédiction
+    avec suivi complet MLflow (paramètres, métriques, modèle, artefacts).
     """
     if run_git_sync:
         git_pull_project()
 
     code()
 
-    X_train, X_test, y_train, y_test, scaler, columns = prepare_data_task(data_path)
-    model, best_model_name = train_model_task(X_train, y_train, tune=tune)
-    save_model_task(model, scaler, columns)
-    loaded_model, loaded_scaler, metadata = load_model_task()
-    metrics = evaluate_model_task(loaded_model, X_test, y_test)
-    prediction = predict_task(loaded_model, loaded_scaler, metadata)
+    configure_mlflow()
+    run_label = "prefect_all_tuned" if tune else "prefect_all_baseline"
+    with mlflow.start_run(run_name=run_label):
+        X_train, X_test, y_train, y_test, scaler, columns = prepare_data_task(data_path)
+        model, best_model_name = train_model_task(X_train, y_train, tune=tune)
+        save_model_task(model, scaler, columns)
+        loaded_model, loaded_scaler, metadata = load_model_task()
+        metrics = evaluate_model_task(loaded_model, X_test, y_test)
+        prediction = predict_task(loaded_model, loaded_scaler, metadata)
 
     return {
         "best_model": best_model_name,
@@ -470,6 +559,7 @@ def parse_args():
             "install",
             "clean",
             "api",
+            "mlflow",
         ],
         help="Nom du flow Prefect à exécuter",
     )
@@ -487,7 +577,7 @@ def parse_args():
     parser.add_argument(
         "--foreground",
         action="store_true",
-        help="Exécute le serveur FastAPI au premier plan (pour --flow api)",
+        help="Exécute le serveur au premier plan (pour --flow api ou --flow mlflow)",
     )
     return parser.parse_args()
 
@@ -511,3 +601,5 @@ if __name__ == "__main__":
         clean()
     elif cli_args.flow == "api":
         api(background=not cli_args.foreground)
+    elif cli_args.flow == "mlflow":
+        mlflow_ui(background=not cli_args.foreground)

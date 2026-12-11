@@ -21,6 +21,7 @@ from pipeline_prefect import (
     code,
     evaluate,
     install,
+    mlflow_ui,
     predict,
     train,
 )
@@ -68,6 +69,11 @@ if __name__ == "__main__":
         tags=["api", "fastapi", "mlops"],
         description="Démarrage du service REST FastAPI sur le port 8000",
     )
+    mlflow_deployment = mlflow_ui.to_deployment(
+        name="ml-pipeline-mlflow",
+        tags=["mlflow", "tracking", "mlops"],
+        description="Démarrage de l'interface web MLflow (SQLite) sur le port 5000",
+    )
 
     serve(
         all_deployment,
@@ -78,4 +84,5 @@ if __name__ == "__main__":
         install_deployment,
         clean_deployment,
         api_deployment,
+        mlflow_deployment,
     )

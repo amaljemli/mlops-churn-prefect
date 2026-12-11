@@ -129,3 +129,34 @@ curl -X POST http://127.0.0.1:8000/predict \
   }'
 ```
 - Endpoint bonus `POST /retrain` également exposé pour réentraîner le modèle à la demande.
+
+---
+
+## 6. Suivi des expériences et gestion des modèles avec MLflow (Atelier 5)
+
+### Démarrer l'interface MLflow (backend SQLite)
+
+#### Option A — Commande automatisée via Prefect (recommandé)
+```bash
+python pipeline_prefect.py --flow mlflow
+```
+
+#### Option B — Commande directe MLflow UI
+```bash
+source venv/bin/activate
+mlflow ui --backend-store-uri sqlite:///mlflow.db --host 0.0.0.0 --port 5000 --allowed-hosts "*" &
+```
+
+Interface disponible sur : `http://127.0.0.1:5000` (ou `http://<IP_VM>:5000`).
+
+### Ce qui est enregistré automatiquement dans MLflow (`model_pipeline.py`)
+- **Paramètres (`mlflow.log_param`)** : modèle sélectionné, hyperparamètres (`n_estimators`, `max_depth`, `learning_rate`, `tune`, `random_state`, taille du dataset).
+- **Métriques (`mlflow.log_metric`)** : scores ROC-AUC en validation croisée des 4 modèles candidats + métriques sur le jeu de test (`accuracy`, `precision`, `recall`, `f1`, `roc_auc`).
+- **Modèles (`mlflow.sklearn.log_model`)** : modèle entraîné avec exemple d'entrée (`input_example`) et signature.
+- **Artefacts (`mlflow.log_artifact`)** : `evaluation/confusion_matrix.png`, `evaluation/classification_report.txt` et `joblib_artifacts/*.joblib`.
+
+### Lancer des expériences comparables dans MLflow
+```bash
+python pipeline_prefect.py --flow all
+python pipeline_prefect.py --flow all --tune
+```
