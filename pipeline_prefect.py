@@ -356,6 +356,8 @@ def start_mlflow_ui_task(
         host,
         "--port",
         str(port),
+        "--workers",
+        "1",
         "--allowed-hosts",
         "*",
     ]
@@ -389,7 +391,7 @@ def start_mlflow_ui_task(
         )
 
     health_url = f"http://127.0.0.1:{port}"
-    for _ in range(30):
+    for _ in range(60):
         try:
             with urllib.request.urlopen(health_url, timeout=2) as resp:  # nosec B310
                 if resp.status == 200:
